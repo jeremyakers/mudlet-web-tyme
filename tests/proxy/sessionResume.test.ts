@@ -249,9 +249,11 @@ describe('session resumption through the real proxy', () => {
         resumePort = resuming.port;
         plainPort = plain.port;
     });
-    afterAll(() => {
+    afterAll(async () => {
         (globalThis as { WebSocket: unknown }).WebSocket = pageWebSocket;
-        servers.forEach(s => { s.closeAllConnections(); s.close(); });
+        // The relays log as their last connections close; restoring console.log
+        // before that lets those lines land after the file has finished.
+        await Promise.all(servers.map(s => new Promise<void>(resolve => { s.closeAllConnections(); s.close(() => resolve()); })));
         vi.restoreAllMocks();
     });
     afterEach(() => {
