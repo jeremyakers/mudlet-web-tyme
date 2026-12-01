@@ -76,6 +76,7 @@ describe('session resumption (client)', () => {
         ws.raw('banner');                                  // raw output counts toward the marker
         expect(ws.sentText()).toEqual([]);
         ws.text(marker(0n, 6n));
+        expect(ws.controls().at(-1)).toEqual({ type: 'session.confirm' });
         expect(ws.envelopes()).toEqual([{ offset: 0n, text: 'held\r\n' }]);
         client.send('next');
         expect(ws.envelopes()[1]).toEqual({ offset: 6n, text: 'next\r\n' });
