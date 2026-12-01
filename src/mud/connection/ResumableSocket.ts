@@ -53,7 +53,7 @@ function frame(offset: bigint, bytes: Uint8Array): Uint8Array {
 }
 
 /** Keep opaque proxy query credentials and the reverse-proxy prefix on reattachment. */
-const DIAL_PARAMS = new Set(['host', 'port', 'tls', 'tlsIgnoreExpired', 'tlsIgnoreSelfSigned', 'tlsIgnoreAll']);
+const DIAL_PARAMS = new Set(['host', 'port']);
 
 function resumeUrl(base: string, path: string): string {
     const url = new URL(base);

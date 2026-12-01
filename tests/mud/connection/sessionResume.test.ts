@@ -552,7 +552,8 @@ describe('session resumption (MudSession)', () => {
     it('keeps a custom proxy\'s query on the resume and end dials, dropping only the game\'s dial parameters', () => {
         const authed = 'wss://relay.test/auth?token=abc.123&keep=1&keep=2&host=game.test&port=23'
             + '&tls=1&tlsIgnoreExpired=1&tlsIgnoreSelfSigned=1&tlsIgnoreAll=1';
-        const endpoint = 'wss://relay.test/auth/resume?token=abc.123&keep=1&keep=2';
+        const endpoint = 'wss://relay.test/auth/resume?token=abc.123&keep=1&keep=2'
+            + '&tls=1&tlsIgnoreExpired=1&tlsIgnoreSelfSigned=1&tlsIgnoreAll=1';
         const ws = connectRetained(authed);
         ws.drop();
         const dial = resume(authed);
