@@ -156,14 +156,23 @@ export class ResumableSocket {
 
     private attach(ws: WebSocket): void {
         this.ws = ws;
+        let pendingError: Event | null = null;
         // Binary frames, not base64 text: the proxy worker sends bytes directly,
         // and decoding base64 on every frame was the bulk of its (and our)
         // per-message CPU cost.
         ws.binaryType = 'arraybuffer';
         ws.onopen = event => { if (this.ws === ws) this.onopen?.(event); };
         ws.onmessage = (event: MessageEvent<MessageData>) => { if (this.ws === ws) this.message(event); };
-        ws.onclose = event => { if (this.ws === ws) this.closed(event); };
-        ws.onerror = event => { if (this.ws === ws) this.onerror?.(event); };
+        ws.onclose = event => {
+            if (this.ws !== ws) return;
+            if (pendingError !== null && this.phase !== 'live' && this.phase !== 'away') this.onerror?.(pendingError);
+            this.closed(event);
+        };
+        ws.onerror = event => {
+            if (this.ws !== ws) return;
+            if (this.phase === 'live') pendingError = event;
+            else this.onerror?.(event);
+        };
     }
 
     private message(event: MessageEvent<MessageData>): void {
