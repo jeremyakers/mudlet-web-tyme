@@ -15,9 +15,7 @@
 
 const VERSION = 1;
 
-/** Bound on input waiting for the game connection (sent but unacknowledged, or
- *  kept while the transport is away). Past it the session ends with a stated
- *  reason rather than dropping bytes the game never saw. A memory ceiling chosen
+/** Bound on input kept while the transport is away. A memory ceiling chosen
  *  here, not derived from a measured rate. */
 const MAX_UNSETTLED_BYTES = 1024 * 1024;
 
@@ -74,6 +72,7 @@ export class ResumableSocket {
     onresume: (() => void) | null = null;
     /** A resume (or end) attempt closed without an answer: the proxy could not be reached. */
     onunreachable: (() => void) | null = null;
+    onwarning: ((reason: string) => void) | null = null;
 
     private ws: WebSocket | null = null;
     /** A reattachment (or end) attempt in flight, before it is adopted. */
@@ -125,19 +124,22 @@ export class ResumableSocket {
      *  cannot continue safely — not because the game or the player ended it. */
     get failed(): boolean { return this.failure; }
 
-    send(data: Uint8Array): void {
+    /** False when this input was refused rather than sent or held. */
+    send(data: Uint8Array): boolean {
         if (this.phase === 'plain') {
             this.rawOut += BigInt(data.length);
             this.ws?.send(data);
         } else if (this.phase === 'live') {
             this.submit(data);
         } else if (this.phase !== 'ended') {
+            if (this.phase === 'away' && this.heldBytes + data.length > MAX_UNSETTLED_BYTES) {
+                this.onwarning?.('[ WARN  ]  - Too much input is waiting on the game connection. This input was not sent; use Connect to resume before sending more.\n');
+                return false;
+            }
             this.held.push(data);
             this.heldBytes += data.length;
         }
-        if (this.heldBytes + Number(this.sent - this.acked) > MAX_UNSETTLED_BYTES) {
-            this.abort('Too much input is waiting on the game connection; the session cannot continue safely.');
-        }
+        return this.phase !== 'ended';
     }
 
     /** Reattach now. True while a retained session is away — also when an attempt
