@@ -136,8 +136,8 @@ export class ResumableSocket {
         } else if (this.phase === 'live') {
             this.submit(data);
         } else if (this.phase !== 'ended') {
-            if (this.phase === 'away' && this.heldBytes + data.length > MAX_UNSETTLED_BYTES) {
-                this.onwarning?.('[ WARN  ]  - Too much input is waiting on the game connection. This input was not sent; use Connect to resume before sending more.\n');
+            if (this.heldBytes + data.length > MAX_UNSETTLED_BYTES) {
+                this.onwarning?.('[ WARN  ]  - Too much input is waiting on the game connection. This input was not sent.\n');
                 return false;
             }
             this.held.push(data);
@@ -170,7 +170,7 @@ export class ResumableSocket {
         };
         ws.onerror = event => {
             if (this.ws !== ws) return;
-            if (this.phase === 'live') pendingError = event;
+            if (this.phase === 'live' || this.phase === 'away') pendingError = event;   // away: catching up on a resumed socket
             else this.onerror?.(event);
         };
     }

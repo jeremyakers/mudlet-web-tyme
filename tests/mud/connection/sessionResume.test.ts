@@ -288,6 +288,26 @@ describe('session resumption (client)', () => {
         expect(dial.envelopes().at(-1)).toEqual({ offset: 18n, text: 'after\r\n' });
     });
 
+    it('bounds input held while the offered session is not yet active', () => {
+        ws.text(OFFER);                                    // accept sent; the marker never arrives
+        client.send('held');
+        client.send('x'.repeat(1024 * 1024));              // over the bound: refused, not queued
+        expect(warnings.join()).toMatch(/Too much input.*not sent/);
+        expect(errors).toEqual([]);
+        ws.text(marker(0n, 0n));
+        expect(ws.envelopes()).toEqual([{ offset: 0n, text: 'held\r\n' }]);
+    });
+
+    it('holds a socket error during resume catch-up, as a detach rather than a disconnect', () => {
+        lose();
+        const dial = resume();
+        dial.text({ type: 'session.resumed', input: '0', catchupEnd: '99', backendConnected: true });
+        dial.onerror?.(new Event('error'));                // still catching up: the session is retained
+        dial.drop();
+        expect(transportErrors).toEqual([]);
+        expect(events).toEqual(['client.detached']);
+    });
+
     it('ordinary close semantics return when the relay says the session is over', () => {
         enable();
         ws.text({ type: 'session.ended' });
