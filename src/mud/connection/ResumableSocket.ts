@@ -133,7 +133,7 @@ export class ResumableSocket {
         if (this.phase === 'plain') {
             this.rawOut += BigInt(data.length);
             this.ws?.send(data);
-        } else if (this.phase === 'live') {
+        } else if (this.phase === 'live' && this.held.length === 0 && this.fits(data)) {
             this.submit(data);
         } else if (this.phase !== 'ended') {
             if (this.heldBytes + data.length > MAX_UNSETTLED_BYTES) {
@@ -250,6 +250,21 @@ export class ResumableSocket {
         let done = 0;
         while (done < this.unacked.length && this.unacked[done].offset + BigInt(this.unacked[done].bytes.length) <= upTo) done++;
         this.unacked.splice(0, done);
+        if (this.phase === 'live') this.drain();
+    }
+
+    /** Room in the unacknowledged window; one command always fits an empty one. */
+    private fits(bytes: Uint8Array): boolean {
+        return this.sent === this.acked || Number(this.sent - this.acked) + bytes.length <= MAX_UNSETTLED_BYTES;
+    }
+
+    /** Send held input, in order, while the relay's unacknowledged window has room. */
+    private drain(): void {
+        for (let next = this.held[0]; next !== undefined && this.fits(next); next = this.held[0]) {
+            this.held.shift();
+            this.heldBytes -= next.length;
+            this.submit(next);
+        }
     }
 
     /** One range of game output, handed on once and in order: a duplicate is
@@ -378,10 +393,7 @@ export class ResumableSocket {
         if (this.phase !== 'away' || this.ws === null || this.received < this.catchupEnd || this.acked < this.sent) return;
         this.phase = 'live';
         this.unwatch();
-        const waiting = this.held;
-        this.held = [];
-        this.heldBytes = 0;
-        for (const bytes of waiting) this.submit(bytes);
+        this.drain();
         this.onresume?.();
     }
 

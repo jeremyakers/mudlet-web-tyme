@@ -273,6 +273,20 @@ describe('session resumption (client)', () => {
         expect(ws.envelopes().at(-1)).toEqual({ offset: BigInt(input.length + 2), text: 'next\r\n' });
     });
 
+    it('holds live input while the relay has a full window unacknowledged, and refuses beyond that', () => {
+        enable();
+        const big = 'x'.repeat(1024 * 1024 - 2);           // fills the 1 MiB window exactly
+        client.send(big);
+        client.send('queued');                             // window full: held, not sent
+        expect(ws.envelopes().map(e => e.text)).toEqual([`${big}\r\n`]);
+        client.send('y'.repeat(1024 * 1024));              // would overflow the held queue: refused
+        expect(warnings.join()).toMatch(/Too much input.*not sent/);
+        expect(ws.controls().some(control => control.type === 'session.end')).toBe(false);
+        ws.text({ type: 'session.ack', input: String(big.length + 2) });
+        expect(ws.envelopes().at(-1)).toEqual({ offset: BigInt(big.length + 2), text: 'queued\r\n' });
+        expect(errors).toEqual([]);
+    });
+
     it('refuses input beyond the detached buffer without ending the session', () => {
         lose();
         client.send('held');
