@@ -15,11 +15,12 @@
 
 const VERSION = 1;
 
-/** Bound on input waiting for the game connection (sent but unacknowledged, or
- *  kept while the transport is away). Past it the session ends with a stated
- *  reason rather than dropping bytes the game never saw. A memory ceiling chosen
+/** Bound on input kept while the transport is away. A memory ceiling chosen
  *  here, not derived from a measured rate. */
 const MAX_UNSETTLED_BYTES = 1024 * 1024;
+// A network change can leave a socket reading OPEN but unable to answer. Bound only
+// the explicit end handshake, without imposing a lifetime on the retained session.
+const END_HANDSHAKE_TIMEOUT_MS = 10_000;
 
 type Control = Record<string, unknown>;
 type MessageData = ArrayBuffer | string;
@@ -53,7 +54,7 @@ function frame(offset: bigint, bytes: Uint8Array): Uint8Array {
 }
 
 /** Keep opaque proxy query credentials and the reverse-proxy prefix on reattachment. */
-const DIAL_PARAMS = new Set(['host', 'port', 'tls', 'tlsIgnoreExpired', 'tlsIgnoreSelfSigned', 'tlsIgnoreAll']);
+const DIAL_PARAMS = new Set(['host', 'port']);
 
 function resumeUrl(base: string, path: string): string {
     const url = new URL(base);
@@ -74,6 +75,7 @@ export class ResumableSocket {
     onresume: (() => void) | null = null;
     /** A resume (or end) attempt closed without an answer: the proxy could not be reached. */
     onunreachable: (() => void) | null = null;
+    onwarning: ((reason: string) => void) | null = null;
 
     private ws: WebSocket | null = null;
     /** A reattachment (or end) attempt in flight, before it is adopted. */
@@ -98,6 +100,7 @@ export class ResumableSocket {
     private held: Uint8Array[] = [];
     private heldBytes = 0;
     private failure = false;
+    private endTimeout: ReturnType<typeof setTimeout> | null = null;
 
     constructor(private readonly baseUrl: string, protocols: string[] = []) {
         // Advertise subprotocols only when configured — passing an empty array
@@ -125,19 +128,22 @@ export class ResumableSocket {
      *  cannot continue safely — not because the game or the player ended it. */
     get failed(): boolean { return this.failure; }
 
-    send(data: Uint8Array): void {
+    /** False when this input was refused rather than sent or held. */
+    send(data: Uint8Array): boolean {
         if (this.phase === 'plain') {
             this.rawOut += BigInt(data.length);
             this.ws?.send(data);
-        } else if (this.phase === 'live') {
+        } else if (this.phase === 'live' && this.held.length === 0 && this.fits(data)) {
             this.submit(data);
         } else if (this.phase !== 'ended') {
+            if (this.heldBytes + data.length > MAX_UNSETTLED_BYTES) {
+                this.onwarning?.('[ WARN  ]  - Too much input is waiting on the game connection. This input was not sent.\n');
+                return false;
+            }
             this.held.push(data);
             this.heldBytes += data.length;
         }
-        if (this.heldBytes + Number(this.sent - this.acked) > MAX_UNSETTLED_BYTES) {
-            this.abort('Too much input is waiting on the game connection; the session cannot continue safely.');
-        }
+        return this.phase !== 'ended';
     }
 
     /** Reattach now. True while a retained session is away — also when an attempt
@@ -150,14 +156,23 @@ export class ResumableSocket {
 
     private attach(ws: WebSocket): void {
         this.ws = ws;
+        let pendingError: Event | null = null;
         // Binary frames, not base64 text: the proxy worker sends bytes directly,
         // and decoding base64 on every frame was the bulk of its (and our)
         // per-message CPU cost.
         ws.binaryType = 'arraybuffer';
         ws.onopen = event => { if (this.ws === ws) this.onopen?.(event); };
         ws.onmessage = (event: MessageEvent<MessageData>) => { if (this.ws === ws) this.message(event); };
-        ws.onclose = event => { if (this.ws === ws) this.closed(event); };
-        ws.onerror = event => { if (this.ws === ws) this.onerror?.(event); };
+        ws.onclose = event => {
+            if (this.ws !== ws) return;
+            if (pendingError !== null && this.phase !== 'live' && this.phase !== 'away') this.onerror?.(pendingError);
+            this.closed(event);
+        };
+        ws.onerror = event => {
+            if (this.ws !== ws) return;
+            if (this.phase === 'live' || this.phase === 'away') pendingError = event;   // away: catching up on a resumed socket
+            else this.onerror?.(event);
+        };
     }
 
     private message(event: MessageEvent<MessageData>): void {
@@ -212,6 +227,7 @@ export class ResumableSocket {
             this.abort('The proxy\'s session marker does not match this connection.');
             return;
         }
+        this.ws?.send(JSON.stringify({ type: 'session.confirm' }));
         this.phase = 'live';
         this.sent = this.acked = this.rawOut;
         this.received = this.rawIn;
@@ -234,6 +250,21 @@ export class ResumableSocket {
         let done = 0;
         while (done < this.unacked.length && this.unacked[done].offset + BigInt(this.unacked[done].bytes.length) <= upTo) done++;
         this.unacked.splice(0, done);
+        if (this.phase === 'live') this.drain();
+    }
+
+    /** Room in the unacknowledged window; one command always fits an empty one. */
+    private fits(bytes: Uint8Array): boolean {
+        return this.sent === this.acked || Number(this.sent - this.acked) + bytes.length <= MAX_UNSETTLED_BYTES;
+    }
+
+    /** Send held input, in order, while the relay's unacknowledged window has room. */
+    private drain(): void {
+        for (let next = this.held[0]; next !== undefined && this.fits(next); next = this.held[0]) {
+            this.held.shift();
+            this.heldBytes -= next.length;
+            this.submit(next);
+        }
     }
 
     /** One range of game output, handed on once and in order: a duplicate is
@@ -295,9 +326,8 @@ export class ResumableSocket {
         ws.binaryType = 'arraybuffer';
         ws.onopen = () => {
             const { id: sessionId, secret } = session;
-            ws.send(JSON.stringify(this.phase === 'ended'
-                ? { type: 'session.end', sessionId, secret }
-                : { type: 'session.resume', sessionId, secret, output: this.received.toString(), inputAcked: this.acked.toString(), inputEnd: this.sent.toString() }));
+            if (this.phase === 'ended') this.sendEnd(ws, session);
+            else ws.send(JSON.stringify({ type: 'session.resume', sessionId, secret, output: this.received.toString(), inputAcked: this.acked.toString(), inputEnd: this.sent.toString() }));
         };
         this.follow(ws);
     }
@@ -310,8 +340,27 @@ export class ResumableSocket {
         ws.onclose = () => {
             if (this.dialing !== ws) return;
             this.dialing = null;
+            this.clearEndTimeout();
             this.onunreachable?.();
         };
+    }
+
+    private sendEnd(ws: WebSocket, session: { id: string; secret: string }): void {
+        ws.send(JSON.stringify({ type: 'session.end', sessionId: session.id, secret: session.secret }));
+        this.clearEndTimeout();
+        this.endTimeout = setTimeout(() => {
+            if (this.dialing !== ws) return;
+            this.dialing = null;
+            this.endTimeout = null;
+            ws.close();
+            this.onunreachable?.();
+            this.attempt();
+        }, END_HANDSHAKE_TIMEOUT_MS);
+    }
+
+    private clearEndTimeout(): void {
+        if (this.endTimeout !== null) clearTimeout(this.endTimeout);
+        this.endTimeout = null;
     }
 
     private verdict(ws: WebSocket, data: MessageData): void {
@@ -344,10 +393,7 @@ export class ResumableSocket {
         if (this.phase !== 'away' || this.ws === null || this.received < this.catchupEnd || this.acked < this.sent) return;
         this.phase = 'live';
         this.unwatch();
-        const waiting = this.held;
-        this.held = [];
-        this.heldBytes = 0;
-        for (const bytes of waiting) this.submit(bytes);
+        this.drain();
         this.onresume?.();
     }
 
@@ -366,6 +412,7 @@ export class ResumableSocket {
         const ws = this.ws;
         const session = this.session;
         this.ws = null;
+        this.clearEndTimeout();
         this.dialing?.close();
         this.dialing = null;
         this.phase = 'ended';
@@ -377,7 +424,7 @@ export class ResumableSocket {
         }
         if (session !== null && ws?.readyState === WebSocket.OPEN) {
             this.follow(ws);                               // left open: a socket already closing drops the answer
-            ws.send(JSON.stringify({ type: 'session.end', sessionId: session.id, secret: session.secret }));
+            this.sendEnd(ws, session);
         } else {
             if (session !== null) this.attempt();
             ws?.close();
@@ -388,6 +435,7 @@ export class ResumableSocket {
     /** Nothing more will resume, retry or send. */
     private finish(): void {
         this.phase = 'ended';
+        this.clearEndTimeout();
         this.session = null;
         this.held = [];
         this.heldBytes = 0;

@@ -14,6 +14,7 @@ describe('session resumption (client)', () => {
     let events: string[];
     let errors: string[];
     let warnings: string[];
+    let transportErrors: unknown[];
     let shown: string;
     let ws: BrowserMockWebSocket;
 
@@ -25,12 +26,14 @@ describe('session resumption (client)', () => {
         events = [];
         errors = [];
         warnings = [];
+        transportErrors = [];
         shown = '';
         for (const name of ['client.connect', 'client.established', 'client.disconnect', 'client.detached', 'client.resumed', 'charmode.detected'] as const) {
             bus.on(name, () => events.push(name));
         }
         bus.on('client.error', m => errors.push(m));
         bus.on('client.warning', m => warnings.push(m));
+        bus.on('error', error => transportErrors.push(error));
         bus.on('flushLines', groups => { shown += groups.map(g => g.text).join(''); });
         client = new MudClient({ url: PROXY }, bus);
         client.connect();
@@ -76,6 +79,7 @@ describe('session resumption (client)', () => {
         ws.raw('banner');                                  // raw output counts toward the marker
         expect(ws.sentText()).toEqual([]);
         ws.text(marker(0n, 6n));
+        expect(ws.controls().at(-1)).toEqual({ type: 'session.confirm' });
         expect(ws.envelopes()).toEqual([{ offset: 0n, text: 'held\r\n' }]);
         client.send('next');
         expect(ws.envelopes()[1]).toEqual({ offset: 6n, text: 'next\r\n' });
@@ -226,6 +230,24 @@ describe('session resumption (client)', () => {
         }
     });
 
+    it('forwards a live socket error only when the following close ends the session', () => {
+        enable();
+        const transient = new Event('error');
+        ws.onerror?.(transient);
+        expect(transportErrors).toEqual([]);
+        ws.drop();
+        expect(transportErrors).toEqual([]);                 // a detach is not a disconnected game
+        const dial = resume();
+        dial.text({ type: 'session.resumed', input: '0', catchupEnd: '0', backendConnected: true });
+        const terminal = new Event('error');
+        dial.onerror?.(terminal);
+        expect(transportErrors).toEqual([]);
+        dial.text({ type: 'session.ended' });
+        dial.drop();
+        expect(transportErrors).toEqual([terminal]);
+        expect(events).toEqual(['client.detached', 'client.resumed', 'client.disconnect']);
+    });
+
     it('lets a socket replaced by a later connect() report nothing about the one that replaced it', () => {
         enable();
         client.connect();
@@ -239,15 +261,65 @@ describe('session resumption (client)', () => {
         expect(events).toEqual([]);
     });
 
-    it('ends the session, saying why, rather than dropping input it cannot hold while away', () => {
+    it('keeps the session live when more than one MiB of input awaits acknowledgement', () => {
+        enable();
+        const input = 'x'.repeat(1024 * 1024);
+        client.send(input);
+        expect(errors).toEqual([]);
+        expect(events).toEqual([]);
+        expect(ws.controls().some(control => control.type === 'session.end')).toBe(false);
+        ws.text({ type: 'session.ack', input: String(input.length + 2) });
+        client.send('next');
+        expect(ws.envelopes().at(-1)).toEqual({ offset: BigInt(input.length + 2), text: 'next\r\n' });
+    });
+
+    it('holds live input while the relay has a full window unacknowledged, and refuses beyond that', () => {
+        enable();
+        const big = 'x'.repeat(1024 * 1024 - 2);           // fills the 1 MiB window exactly
+        client.send(big);
+        client.send('queued');                             // window full: held, not sent
+        expect(ws.envelopes().map(e => e.text)).toEqual([`${big}\r\n`]);
+        client.send('y'.repeat(1024 * 1024));              // would overflow the held queue: refused
+        expect(warnings.join()).toMatch(/Too much input.*not sent/);
+        expect(ws.controls().some(control => control.type === 'session.end')).toBe(false);
+        ws.text({ type: 'session.ack', input: String(big.length + 2) });
+        expect(ws.envelopes().at(-1)).toEqual({ offset: BigInt(big.length + 2), text: 'queued\r\n' });
+        expect(errors).toEqual([]);
+    });
+
+    it('refuses input beyond the detached buffer without ending the session', () => {
         lose();
-        client.send('x'.repeat(1024 * 1024));              // past the bound on what may wait for the game
-        expect(errors.join()).toMatch(/Too much input/);
-        expect(events).toEqual(['client.detached', 'client.disconnect']);
-        const end = BrowserMockWebSocket.all[1];                  // and the relay is still asked to end it
-        end.onopen?.({});
-        expect(end.controls()).toMatchObject([{ type: 'session.end', ...sameSession }]);
-        end.text({ type: 'session.ended' });
+        client.send('held');
+        client.send('x'.repeat(1024 * 1024));              // this command does not fit and is not queued
+        expect(errors).toEqual([]);
+        expect(warnings.join()).toMatch(/Too much input.*not sent/);
+        expect(events).toEqual(['client.detached']);
+        expect(BrowserMockWebSocket.all).toHaveLength(1);  // no session.end attempt
+        const dial = resume();
+        dial.text({ type: 'session.resumed', input: '12', catchupEnd: '7', backendConnected: true });
+        expect(dial.envelopes()).toEqual([{ offset: 12n, text: 'held\r\n' }]);
+        client.send('after');
+        expect(dial.envelopes().at(-1)).toEqual({ offset: 18n, text: 'after\r\n' });
+    });
+
+    it('bounds input held while the offered session is not yet active', () => {
+        ws.text(OFFER);                                    // accept sent; the marker never arrives
+        client.send('held');
+        client.send('x'.repeat(1024 * 1024));              // over the bound: refused, not queued
+        expect(warnings.join()).toMatch(/Too much input.*not sent/);
+        expect(errors).toEqual([]);
+        ws.text(marker(0n, 0n));
+        expect(ws.envelopes()).toEqual([{ offset: 0n, text: 'held\r\n' }]);
+    });
+
+    it('holds a socket error during resume catch-up, as a detach rather than a disconnect', () => {
+        lose();
+        const dial = resume();
+        dial.text({ type: 'session.resumed', input: '0', catchupEnd: '99', backendConnected: true });
+        dial.onerror?.(new Event('error'));                // still catching up: the session is retained
+        dial.drop();
+        expect(transportErrors).toEqual([]);
+        expect(events).toEqual(['client.detached']);
     });
 
     it('ordinary close semantics return when the relay says the session is over', () => {
@@ -302,6 +374,30 @@ describe('session resumption (client)', () => {
         visit();
         expect(BrowserMockWebSocket.all).toHaveLength(2);         // confirmed: no further attempt
         expect(BrowserMockWebSocket.all.flatMap(s => s.controls()).some(c => c.type === 'session.resume')).toBe(false);
+    });
+
+    it('times out an unanswered live end and retries it through the resume endpoint', () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
+        try {
+            enable();
+            client.disconnect();
+            expect(ws.controls().at(-1)).toMatchObject({ type: 'session.end', ...sameSession });
+            vi.advanceTimersByTime(9_999);
+            expect(BrowserMockWebSocket.all).toHaveLength(1);
+            expect(warnings).toEqual([]);
+            vi.advanceTimersByTime(1);                       // the bounded end handshake expires
+            expect(ws.readyState).toBe(BrowserMockWebSocket.CLOSED);
+            expect(warnings.join()).toMatch(/to end the game session/);
+            expect(BrowserMockWebSocket.all).toHaveLength(2);
+            const retry = BrowserMockWebSocket.all[1];
+            expect(retry.url).toBe('wss://relay.test/relay/resume');
+            retry.onopen?.({});
+            expect(retry.controls()).toMatchObject([{ type: 'session.end', ...sameSession }]);
+            retry.text({ type: 'session.ended' });
+        } finally {
+            client.disconnect();
+            vi.useRealTimers();
+        }
     });
 
     it('ends it through the resume endpoint when away — unconfirmed until answered, flushing nothing, never resuming', () => {
@@ -458,6 +554,17 @@ describe('session resumption (client)', () => {
             expect(readings).toEqual([150]);               // measured from the settled submit, never across the outage
         });
 
+        it('does not start a latency measurement for input refused while away', () => {
+            const { c, sock, readings } = timed();
+            sock.drop();
+            c.send('x'.repeat(1024 * 1024));                // refused: no bytes will ride the resumed transport
+            c.resumeTransport();
+            const dial = resume(c, '0', '3');
+            now += 150;
+            dial.frame(3n, 'Room\r\n> ' + TELNET_GA);
+            expect(readings).toEqual([]);
+        });
+
         it('does not let the catch-up backlog finish a fresh measurement with its old timestamps', () => {
             const { c, sock, readings } = timed();
             c.send('look');                                // armed; no reply ever came before the loss
@@ -552,7 +659,8 @@ describe('session resumption (MudSession)', () => {
     it('keeps a custom proxy\'s query on the resume and end dials, dropping only the game\'s dial parameters', () => {
         const authed = 'wss://relay.test/auth?token=abc.123&keep=1&keep=2&host=game.test&port=23'
             + '&tls=1&tlsIgnoreExpired=1&tlsIgnoreSelfSigned=1&tlsIgnoreAll=1';
-        const endpoint = 'wss://relay.test/auth/resume?token=abc.123&keep=1&keep=2';
+        const endpoint = 'wss://relay.test/auth/resume?token=abc.123&keep=1&keep=2'
+            + '&tls=1&tlsIgnoreExpired=1&tlsIgnoreSelfSigned=1&tlsIgnoreAll=1';
         const ws = connectRetained(authed);
         ws.drop();
         const dial = resume(authed);
@@ -563,6 +671,16 @@ describe('session resumption (MudSession)', () => {
         expect(end.url).toBe(endpoint);                    // and the offline end keeps the credential, never the game's parameters
         end.onopen?.({});
         expect(end.controls()).toMatchObject([{ type: 'session.end', ...sameSession }]);
+    });
+
+    it('ends a retained session on real page unload, but not bfcache or backgrounding', () => {
+        const ws = connectRetained();
+        window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true }));
+        document.dispatchEvent(new Event('visibilitychange'));
+        expect(ws.controls().some(control => control.type === 'session.end')).toBe(false);
+        window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: false }));
+        expect(ws.controls().at(-1)).toMatchObject({ type: 'session.end', ...sameSession });
+        ws.text({ type: 'session.ended' });
     });
 
     it('learns a TLS handshake it missed while away when it resumes, and says it once however often it resumes', () => {

@@ -741,6 +741,7 @@ export class MudClient {
             this.socket.onopen = null;
             this.socket.ondetach = null;
             this.socket.onresume = null;
+            this.socket.onwarning = null;
         }
         this.mccpHandler.reset();
         this.echoHandler.reset();
@@ -801,6 +802,7 @@ export class MudClient {
                     ? '[ WARN  ]  - The proxy could not be reached to end the game session, so the character may still be logged in. It is retried when this page is next visible.\n'
                     : '[ WARN  ]  - The proxy could not be reached to resume the game session, which it still holds. Use Connect to try again, or Disconnect to end it.\n');
             };
+            socket.onwarning = reason => this.eventBus.emit('client.warning', reason);
 
             this.socket.onmessage = (event: MessageEvent<ArrayBuffer | string>) => {
                 const receivedAt = performance.now();
@@ -1040,6 +1042,7 @@ export class MudClient {
         socket.onclose = null;
         socket.onerror = null;
         socket.onopen = null;
+        socket.onwarning = null;
         // Measured before close(), which some implementations settle at once.
         const outputPending = socket.bufferedAmount > 0;
         socket.close();
@@ -1215,8 +1218,8 @@ export class MudClient {
             // doubled to IAC IAC as `escapeIac` does there; sent bare, the server
             // reads it as a telnet command and eats the byte after it too.
             const encoded = this.codec.encodeOutgoing(message + (this.strictUnixEndings ? "\n" : "\r\n"));
-            this.sendBytes(encoded.replace(/\xFF/g, '\xFF\xFF'));
-            if (isGameCommand) {
+            const sent = this.sendBytes(encoded.replace(/\xFF/g, '\xFF\xFF'));
+            if (isGameCommand && sent) {
                 this.armCharacterModeDetection();
                 this.beginLatencyMeasurement();
             }
@@ -1268,7 +1271,7 @@ export class MudClient {
      *  WebSocket frame. The proxy worker expects binary, not base64. Every
      *  outbound byte funnels through here, so it's also where `mudlet.debugTelnet`
      *  mirrors what we send. */
-    private sendBytes(payload: string): void {
+    private sendBytes(payload: string): boolean {
         if (debugTelnetEnabled()) logOutboundBytes(payload);
         const bytes = new Uint8Array(payload.length);
         for (let i = 0; i < payload.length; i++) {
@@ -1276,7 +1279,7 @@ export class MudClient {
         }
         // Callers already gate on the socket being open; a null one here means
         // the connection went while the bytes were being built.
-        this.socket?.send(bytes);
+        return this.socket?.send(bytes) ?? false;
     }
 
     sendGmcp(path: string, payload: unknown = {}): void {

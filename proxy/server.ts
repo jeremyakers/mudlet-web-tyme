@@ -255,9 +255,10 @@ wss.on('connection', (ws, req) => {
     const url = new URL(reqUrl, 'http://localhost');
     const origin = req.headers.origin ?? null;
 
-    // The reattachment endpoint never dials a backend; see acceptResume.
-    if (resumeEnabled && url.pathname.endsWith(`/${RESUME_PATH}`)) {
-        acceptResume(ws, origin);
+    // The reattachment endpoint never dials a backend, even when it is disabled.
+    if (url.pathname.endsWith(`/${RESUME_PATH}`)) {
+        if (resumeEnabled) acceptResume(ws, origin);
+        else ws.close(1008, 'Session resumption is disabled');
         return;
     }
 

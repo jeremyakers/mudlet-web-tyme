@@ -249,9 +249,11 @@ describe('session resumption through the real proxy', () => {
         resumePort = resuming.port;
         plainPort = plain.port;
     });
-    afterAll(() => {
+    afterAll(async () => {
         (globalThis as { WebSocket: unknown }).WebSocket = pageWebSocket;
-        servers.forEach(s => { s.closeAllConnections(); s.close(); });
+        // The relays log as their last connections close; restoring console.log
+        // before that lets those lines land after the file has finished.
+        await Promise.all(servers.map(s => new Promise<void>(resolve => { s.closeAllConnections(); s.close(() => resolve()); })));
         vi.restoreAllMocks();
     });
     afterEach(() => {
@@ -275,6 +277,7 @@ describe('session resumption through the real proxy', () => {
         if (prefix) r.send(Buffer.from(prefix, 'latin1'));
         r.send({ type: 'session.accept', offerId: offer.offerId, version: 1 });
         const marker = await r.control('session.enabled');
+        r.send({ type: 'session.confirm' });
         return { raw: r, id: String(marker.sessionId), secret: String(marker.secret), input: String(marker.input), output: String(marker.output) };
     }
 
@@ -494,6 +497,21 @@ describe('session resumption through the real proxy', () => {
         expect(probe.seen.map(c => c.type)).toEqual(['game.connected']);
     });
 
+    it('refuses the resume endpoint without dialing the game when resumption is disabled', async () => {
+        game = await startGame();
+        const refused = await onEndpoint({
+            type: 'session.resume', sessionId: 'session-1', secret: 'c2VjcmV0',
+            output: '0', inputAcked: '0', inputEnd: '0',
+        }, undefined, `${resumeUrl(plainPort)}?host=${game.host}&port=${game.port}`);
+        const code = await Promise.race([
+            refused.closed.then(([closeCode]) => closeCode),
+            game.until(() => game.connects() > 0).then(() => 0),
+        ]);
+        expect(code).toBe(1008);
+        expect(game.connects()).toBe(0);
+        expect(game.received()).toBe('');
+    });
+
     it('lets the new client play and hang up on a proxy without it, exactly as before', async () => {
         game = await startGame();
         const bus = new EventBus<MudClientEvents>();
@@ -553,6 +571,23 @@ describe('session resumption through the real proxy', () => {
         await game.until(() => game.closed());
         expect(game.received()).toBe('');                   // the cancellation was never game input
         expect((await a.closed)[0]).toBe(1000);
+    });
+
+    it('ends an accepted session whose frontend drops before confirming the marker', async () => {
+        game = await startGame();
+        const a = raw(proxyUrl(resumePort));
+        const offer = await a.control('session.offer');
+        a.send({ type: 'session.accept', offerId: offer.offerId, version: 1 });
+        const marker = await a.control('session.enabled');
+        a.sock.terminate();
+        await a.closed;
+        await game.until(() => game.closed());
+        expect(game.closed()).toBe(true);
+        const refused = await onEndpoint({
+            type: 'session.resume', sessionId: String(marker.sessionId), secret: String(marker.secret),
+            output: String(marker.output), inputAcked: String(marker.input), inputEnd: String(marker.input),
+        });
+        expect((await refused.control('session.unavailable')).type).toBe('session.unavailable');
     });
 
     it('keeps a session it never heard back on since the marker, which a frontend cut then resumes by secret', async () => {

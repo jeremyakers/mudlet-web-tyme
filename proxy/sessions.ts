@@ -107,6 +107,7 @@ export class RelaySession {
     private readonly secret = randomBytes(32);
     private readonly offerId: string | null;
     private enabled = false;
+    private confirmed = false;
     private connected = false;
     /** Game input accepted from the client, counted from its first byte. */
     private input = 0n;
@@ -178,17 +179,14 @@ export class RelaySession {
         this.control({ type: 'session.ack', input: this.input.toString() });
     }
 
-    /** The frontend went away: before opt-in the game goes with it, as it always
-     *  has — and with it, a plain connection's reservation — after, the game
-     *  stays and its output keeps being read and kept, held for the secret
-     *  resume (or explicit end) that may still come. */
+    /** The frontend went away: before activation is confirmed the game goes with
+     *  it, as it always has — and with it, a plain connection's reservation —
+     *  after, the game stays and its output keeps being read and kept, held for
+     *  the secret resume (or explicit end) that may still come. */
     frontClosed(ws: WebSocket): void {
         if (ws !== this.ws) return;
         this.ws = null;
-        if (!this.enabled) {
-            this.tcp?.destroy();
-            reserved.delete(this);
-        }
+        if (!this.confirmed) this.close(1000, 'Frontend disconnected before session activation');
     }
 
     /** Session id and secret (and the Origin pinned at creation, which restricts
@@ -246,6 +244,8 @@ export class RelaySession {
                 type: 'session.enabled', sessionId: this.id, secret: this.secret.toString('base64'),
                 resumePath: RESUME_PATH, input: this.input.toString(), output: this.output.toString(),
             });
+        } else if (msg.type === 'session.confirm') {
+            this.confirmed = true;
         } else if (msg.type === 'session.ack') {
             const acked = offsetOf(msg.output);
             if (acked !== null && acked <= this.output) this.release(acked);
