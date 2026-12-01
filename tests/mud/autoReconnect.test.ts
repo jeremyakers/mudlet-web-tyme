@@ -241,6 +241,14 @@ describe('reconnect automatically', () => {
         expect(MockWebSocket.instances).toHaveLength(dials + 1);
     });
 
+    it('does not redial when a real page unload ends the retained session', async () => {
+        hold();
+        await act(async () => {
+            window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: false }));
+        });
+        expect(redials).toBe(0);
+    });
+
     // A session the relay cannot keep going — its output limit, a broken stream —
     // ends saying so (`failed`), and is no drop to redial. The game quitting, or
     // dropping the connection, says nothing and is redialled as it always was.

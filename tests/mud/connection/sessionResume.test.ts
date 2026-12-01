@@ -639,6 +639,16 @@ describe('session resumption (MudSession)', () => {
         expect(end.controls()).toMatchObject([{ type: 'session.end', ...sameSession }]);
     });
 
+    it('ends a retained session on real page unload, but not bfcache or backgrounding', () => {
+        const ws = connectRetained();
+        window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true }));
+        document.dispatchEvent(new Event('visibilitychange'));
+        expect(ws.controls().some(control => control.type === 'session.end')).toBe(false);
+        window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: false }));
+        expect(ws.controls().at(-1)).toMatchObject({ type: 'session.end', ...sameSession });
+        ws.text({ type: 'session.ended' });
+    });
+
     it('learns a TLS handshake it missed while away when it resumes, and says it once however often it resumes', () => {
         const secure = `${PROXY}&tls=1`;
         const established: unknown[] = [];
