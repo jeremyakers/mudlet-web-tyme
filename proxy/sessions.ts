@@ -9,9 +9,12 @@ export const RESUME_PATH = 'resume';
 /** The most unacknowledged game output (as framed) the relay keeps for one
  *  session. A memory ceiling chosen here, not derived from a measured traffic
  *  rate: past it the session ends with a stated reason rather than dropping
- *  bytes out of a stream the client could no longer parse. There is no time
- *  limit. */
+ *  bytes out of a stream the client could no longer parse. */
 export const MAX_RETAINED_OUTPUT_BYTES = 16 * 1024 * 1024;
+
+/** How long a session waits for its browser after losing it. It runs only while
+ *  detached: a connected player, however idle, is never timed out. */
+const DETACHED_LIFETIME_MS = 30 * 60 * 1000;
 
 /** How many connections may hold a resume reservation at once, from
  *  SESSION_RESUME_MAX — a chosen operator ceiling (default 32; at most 32 ×
@@ -36,7 +39,9 @@ export const RESUME_ORIGINS = new Set((process.env.SESSION_RESUME_ORIGINS ?? DEF
  *  offer/accept trace can never exceed the limit. */
 const reserved = new Set<RelaySession>();
 
-const VERSION = 1;
+/** v1 (or an unversioned accept) retains the session on accept; v2 only once
+ *  the client has confirmed the marker. */
+const VERSIONS = [1, 2];
 
 type Control = Record<string, unknown>;
 
@@ -97,8 +102,10 @@ function frame(offset: bigint, bytes: Buffer): Buffer {
  * relay, not the browser socket, owns the game connection: a lost frontend only
  * detaches, output is numbered and kept until acknowledged, and a replacement
  * socket that proves the session id and secret takes over the same game
- * connection — no new dial, no new login. There is no detach timer: it ends on
- * an authenticated end, when the game closes, or when a real limit is hit.
+ * connection — no new dial, no new login. It ends on an authenticated end, when
+ * the game closes, when a real limit is hit, or DETACHED_LIFETIME_MS after losing
+ * its browser. A game that closes while the browser is away leaves its last
+ * output here until that is acknowledged or the same deadline passes.
  */
 export class RelaySession {
     /** The game connection, set by the proxy once dialled. */
@@ -122,6 +129,11 @@ export class RelaySession {
     /** The game link's negotiated TLS facts, said again on every resume: the
      *  frontend may have been away, or half-open, when they were first said. */
     private tlsEstablished: Control | null = null;
+    /** Runs from the loss of the browser until it reattaches to a live game. */
+    private expiry: ReturnType<typeof setTimeout> | null = null;
+    /** How the game ended while the browser was away, still to be reported. */
+    private terminal: { code: number; reason: string; failed: boolean } | null = null;
+    private closed = false;
 
     /** `ws` is the current frontend; a resume replaces it. With `offer`, the
      *  client is invited at once to opt in; an old client ignores the unknown
@@ -130,7 +142,7 @@ export class RelaySession {
         if (offer && reserved.size >= MAX_RESUMABLE_SESSIONS) offer = false;   // full: the plain proxy, as ever
         if (offer) reserved.add(this);
         this.offerId = offer ? randomUUID() : null;
-        if (this.offerId !== null) this.control({ type: 'session.offer', versions: [VERSION], offerId: this.offerId });
+        if (this.offerId !== null) this.control({ type: 'session.offer', versions: VERSIONS, offerId: this.offerId });
     }
 
     /** A control message to whichever frontend is attached now. */
@@ -182,11 +194,14 @@ export class RelaySession {
     /** The frontend went away: before activation is confirmed the game goes with
      *  it, as it always has — and with it, a plain connection's reservation —
      *  after, the game stays and its output keeps being read and kept, held for
-     *  the secret resume (or explicit end) that may still come. */
+     *  the secret resume (or explicit end) that may still come before the
+     *  deadline. Losing the browser again during a final replay keeps the
+     *  original deadline. */
     frontClosed(ws: WebSocket): void {
         if (ws !== this.ws) return;
         this.ws = null;
         if (!this.confirmed) this.close(1000, 'Frontend disconnected before session activation');
+        else if (this.expiry === null) this.expiry = setTimeout(() => this.close(1000, 'Detached session expired'), DETACHED_LIFETIME_MS);
     }
 
     /** Session id and secret (and the Origin pinned at creation, which restricts
@@ -205,12 +220,17 @@ export class RelaySession {
         const submitted = offsetOf(msg.inputEnd);
         if (read === null || acked === null || submitted === null
             || read < this.released || read > this.output || acked > this.input || this.input > submitted) return false;
+        if (this.expiry !== null && this.terminal === null) {
+            clearTimeout(this.expiry);
+            this.expiry = null;
+        }
         this.release(read);
         this.ws?.terminate();
         this.ws = ws;
         this.control({ type: 'session.resumed', input: this.input.toString(), catchupEnd: this.output.toString(), backendConnected: this.connected });
         if (this.tlsEstablished) this.control(this.tlsEstablished);   // before any replayed output is parsed
         for (const { framed } of this.retained) this.send(framed);
+        this.finishTerminal();
         return true;
     }
 
@@ -237,6 +257,8 @@ export class RelaySession {
         }
         if (!this.enabled) {
             if (msg.type !== 'session.accept' || this.offerId === null || msg.offerId !== this.offerId) return false;
+            if (msg.version !== undefined && !VERSIONS.some(v => v === msg.version)) return true;   // ours, but nothing agreed: stays plain
+            this.confirmed = msg.version !== 2;
             this.enabled = true;
             this.released = this.output;                  // the raw prefix was delivered unretained
             sessions.set(this.id, this);
@@ -248,7 +270,10 @@ export class RelaySession {
             this.confirmed = true;
         } else if (msg.type === 'session.ack') {
             const acked = offsetOf(msg.output);
-            if (acked !== null && acked <= this.output) this.release(acked);
+            if (acked !== null && acked <= this.output) {
+                this.release(acked);
+                this.finishTerminal();
+            }
         } else if (msg.type === 'session.end' && this.authorized(msg, this.origin)) {
             this.end(ws);
         }
@@ -261,6 +286,11 @@ export class RelaySession {
         let done = 0;
         while (done < this.retained.length && this.retained[done].end <= upTo) this.retainedBytes -= this.retained[done++].framed.length;
         this.retained.splice(0, done);
+    }
+
+    /** The game is gone and its last output has arrived: now report the end. */
+    private finishTerminal(): void {
+        if (this.terminal && this.released === this.output) this.close(this.terminal.code, this.terminal.reason, this.terminal.failed);
     }
 
     private send(framed: Buffer): void {
@@ -278,11 +308,24 @@ export class RelaySession {
         }
     }
 
+    /** The game connection ended. With the browser attached that is the end of the
+     *  session; while it is away, the last output and the reason wait for it. */
+    backendClosed(code: number, reason: string, failed = false): void {
+        if (this.closed || this.terminal) return;
+        if (this.ws === null && this.confirmed) {
+            this.terminal = { code, reason, failed };
+            this.tcp?.destroy();
+        } else this.close(code, reason);
+    }
+
     /** The end of this session, for whatever reason: the frontend is told (and,
      *  after opt-in, told it is final) and the game connection closes. `failed`
      *  says the relay ended it over a limit or a broken stream rather than the
      *  game or the player — the client must not answer that with a new game. */
     close(code: number, reason: string, failed = false): void {
+        this.closed = true;
+        if (this.expiry !== null) clearTimeout(this.expiry);
+        this.expiry = null;
         sessions.delete(this.id);
         reserved.delete(this);
         const ws = this.ws;
