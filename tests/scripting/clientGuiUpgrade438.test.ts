@@ -145,6 +145,15 @@ describe('Client.GUI version upgrade', () => {
             expect(packages().map(p => [p.name, p.sourceVersion])).toEqual([['MedUI', '1']]);
         });
 
+        it('still says the package is present, so the notification offer can show', async () => {
+            await offer('1');
+            const seen: unknown[] = [];
+            const win = g.window as { dispatchEvent?: (e: Event) => boolean };
+            win.dispatchEvent = e => { seen.push([e.type, (e as CustomEvent).detail]); return true; };
+            try { await offerWith('2', false); } finally { delete win.dispatchEvent; }
+            expect(seen).toEqual([['mudlet-server-gui-package', 'MedUI']]);
+        });
+
         it('leaves a copy that reinstalled itself alone, though no version is recorded for it', async () => {
             useAppStore.getState().installPackage(CONN, { name: 'MedUI', version: '1.0', installedAt: '' },
                 { scripts: [], aliases: [], triggers: [], timers: [], keys: [], buttons: [], warnings: [] });
