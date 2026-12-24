@@ -161,7 +161,7 @@ export function tymeBrandFromSearch(
             ...(creation ? {} : { autoReconnect: true }),
         },
         profileMode: 'single',
-        packages: [],
+        packages: stock => stock.filter(p => p.name === 'generic_mapper'),
         Landing: TymeLanding,
         ...accountBrand,
     };
