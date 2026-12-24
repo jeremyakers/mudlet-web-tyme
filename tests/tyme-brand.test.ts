@@ -7,6 +7,7 @@ import {
 } from '../src/tyme-brand';
 import type { CreationTarget, OwnedCharacter } from '../src/tyme-account';
 import { setBrand } from '../src/branding';
+import { resolveDefaultPackages } from '../src/import/defaultPackages';
 import { ConnectionIdContext, useAppStore, useEffectiveTheme } from '../src/storage';
 import { PROFILE_DEFAULTS, selectProfileField } from '../src/storage/schema';
 
@@ -28,7 +29,8 @@ describe('Tyme client port selection', () => {
         });
         expect(brand?.proxyUrl).toBe('wss://tymemud.com/play/ws/8000');
         expect(brand?.documentTitle).toBe('MiT: Testport');
-        expect(brand?.packages).toEqual([]);
+        // Only Mudlet's mapping script is preinstalled: the game's own package feeds it.
+        expect(resolveDefaultPackages(brand!.packages, 'tymemud.com').map(p => p.name)).toEqual(['generic_mapper']);
         expect(brand?.aboutText).toBe('Mudlet Web is GPL-2.0-or-later.');
         expect(brand?.repoUrl).toBeUndefined();
         expect(brand?.buildSourceUrl).toBe('./source.html');
