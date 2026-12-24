@@ -13,7 +13,10 @@
  * in memory only.
  */
 
-const VERSION = 1;
+/** v2 confirms the marker before the relay retains the session; a v1 relay
+ *  retains it on accept and is never sent a confirmation. */
+const LEGACY_VERSION = 1;
+const CONFIRMED_VERSION = 2;
 
 /** Bound on input kept while the transport is away. A memory ceiling chosen
  *  here, not derived from a measured rate. */
@@ -85,6 +88,8 @@ export class ResumableSocket {
     private session: { id: string; secret: string; url: string } | null = null;
     /** The offer taken but not yet named by its marker, if one was. */
     private offerId: string | null = null;
+    /** The version our accept named: the newest both ends speak. */
+    private agreed = LEGACY_VERSION;
     /** Raw game bytes sent / received before the marker, which must match the relay's. */
     private rawOut = 0n;
     private rawIn = 0n;
@@ -209,11 +214,14 @@ export class ResumableSocket {
     }
 
     private offered(msg: Control): void {
-        if (this.phase !== 'plain' || typeof msg.offerId !== 'string'
-            || !Array.isArray(msg.versions) || !msg.versions.includes(VERSION)) return;
+        if (this.phase !== 'plain' || typeof msg.offerId !== 'string' || !Array.isArray(msg.versions)) return;
+        const versions: unknown[] = msg.versions;
+        const agreed = [CONFIRMED_VERSION, LEGACY_VERSION].find(v => versions.includes(v));
+        if (agreed === undefined) return;
+        this.agreed = agreed;
         this.offerId = msg.offerId;
         this.phase = 'offered';
-        this.ws?.send(JSON.stringify({ type: 'session.accept', offerId: msg.offerId, version: VERSION }));
+        this.ws?.send(JSON.stringify({ type: 'session.accept', offerId: msg.offerId, version: agreed }));
     }
 
     private enabled(msg: Control): void {
@@ -227,7 +235,7 @@ export class ResumableSocket {
             this.abort('The proxy\'s session marker does not match this connection.');
             return;
         }
-        this.ws?.send(JSON.stringify({ type: 'session.confirm' }));
+        if (this.agreed === CONFIRMED_VERSION) this.ws?.send(JSON.stringify({ type: 'session.confirm' }));
         this.phase = 'live';
         this.sent = this.acked = this.rawOut;
         this.received = this.rawIn;
