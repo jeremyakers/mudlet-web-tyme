@@ -5,6 +5,7 @@ import {
     applyTymeFullWidth, applyTymeSiteTheme, TymeAccountError, TymeLanding, tymeBrandForPage, tymeBrandFromSearch, tymeCharacterFromSearch,
     tymeCreationFromSearch, writeTymeSiteTheme,
 } from '../src/tyme-brand';
+import enabledPorts from '../src/tyme-enabled-ports.json';
 import type { CreationTarget, OwnedCharacter } from '../src/tyme-account';
 import { setBrand } from '../src/branding';
 import { resolveDefaultPackages } from '../src/import/defaultPackages';
@@ -37,6 +38,13 @@ describe('Tyme client port selection', () => {
         expect(brand?.Landing).toBe(TymeLanding);
     });
 
+    it('offers the main game 6969 first', () => {
+        expect(enabledPorts[0]).toEqual({ port: 6969, label: 'Main game' });
+        const brand = tymeBrandFromSearch('?port=6969');
+        expect(brand?.mud).toMatchObject({ host: 'tymemud.com', port: 6969, name: 'A Moment in Tyme — Main game' });
+        expect(brand?.proxyUrl).toBe('wss://tymemud.com/play/ws/6969');
+    });
+
     it('uses the same fixed branding for Builderport 9696', () => {
         // Given a selected 9696 URL.
         // When the browser bootstrap parses it.
@@ -48,7 +56,7 @@ describe('Tyme client port selection', () => {
         expect(brand?.documentTitle).toBe('MiT: Builderport');
     });
 
-    it.each(['', '?port=6969', '?port=8001', '?port=8000&port=9696', '?port=8000;host=evil.invalid'])(
+    it.each(['', '?port=7000', '?port=8001', '?port=8000&port=9696', '?port=8000;host=evil.invalid'])(
         'rejects a missing, disabled, or ambiguous selection: %s',
         search => {
             // Given an invalid client URL.
