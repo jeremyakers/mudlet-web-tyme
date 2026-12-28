@@ -34,6 +34,11 @@ export interface BrandMudTarget {
      *  never shows the connection editor: the brand config is the only place a
      *  managed profile's options can be set (see `ensureBrandProfile`). */
     autoReconnect?: boolean;
+    /** The endpoint closes with code 1000 only when the game itself ended the
+     *  session (the player quit, say), so {@link autoReconnect} leaves that
+     *  alone. Leave unset behind a telnet proxy: it closes with 1000 whenever
+     *  the game's TCP connection ends, dropped or not. */
+    normalCloseEndsSession?: boolean;
 }
 
 /** A package bundled with the brand, installed on first profile open through

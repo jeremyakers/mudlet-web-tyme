@@ -1232,6 +1232,7 @@ export function ProfileSession({ connection, autoConnect, vfs, settingsOpen, onT
     useAutoReconnect({
         session,
         enabled: liveConnection.reconnectOnDrop ?? false,
+        normalCloseEndsSession: getBrand().mud?.normalCloseEndsSession ?? false,
         redial: () => redialFromStore(),
     });
     useRecordLastPlayed(session, connection.id);

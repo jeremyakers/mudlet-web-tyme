@@ -56,18 +56,21 @@ interface Options {
     session: MudSession;
     /** The profile's `reconnectOnDrop`. */
     enabled: boolean;
+    /** A close with code 1000 is the game ending the session, not a drop —
+     *  see `BrandMudTarget.normalCloseEndsSession`. */
+    normalCloseEndsSession?: boolean;
     /** Dial again, from the connection as it stands in the store — Mudlet
      *  redials `mHostUrl`/`mHostPort`, i.e. the address as last dialled, which
      *  after a TLS upgrade is not the one the profile started with. */
     redial: () => void;
 }
 
-export function useAutoReconnect({ session, enabled, redial }: Options): void {
+export function useAutoReconnect({ session, enabled, normalCloseEndsSession = false, redial }: Options): void {
     // Refs, so the subscription survives a re-render (and the option changing)
     // without being torn down and rebuilt underneath a live connection.
     const establishedAt = useRef<number | null>(null);
-    const latest = useRef({ enabled, redial });
-    latest.current = { enabled, redial };
+    const latest = useRef({ enabled, normalCloseEndsSession, redial });
+    latest.current = { enabled, normalCloseEndsSession, redial };
 
     useEffect(() => {
         // The session's own `connectedAt` is the same clock, but it is cleared
@@ -75,7 +78,13 @@ export function useAutoReconnect({ session, enabled, redial }: Options): void {
         // already run by the time we are asked. Keep our own copy.
         const onEstablished = () => { establishedAt.current = Date.now(); };
 
+        // `close` comes just before the disconnect it belongs to.
+        let closeCode: number | null = null;
+        const onClose = (event: CloseEvent) => { closeCode = event.code; };
+
         const onDisconnect = () => {
+            const endedByGame = closeCode === 1000 && latest.current.normalCloseEndsSession;
+            closeCode = null;
             const openedAt = establishedAt.current;
             establishedAt.current = null;
             if (!latest.current.enabled) return;
@@ -86,6 +95,7 @@ export function useAutoReconnect({ session, enabled, redial }: Options): void {
             // Tearing the profile down disconnects on the way out. That is not a
             // drop to recover from, and the session is already unusable.
             if (session.destroyed) return;
+            if (endedByGame && openedAt !== null) return;
             if (openedAt === null) {
                 // Never reached the game: handleFailedConnection's retry. After
                 // the dispatch, like the redial below, so the notice follows the
@@ -120,6 +130,7 @@ export function useAutoReconnect({ session, enabled, redial }: Options): void {
 
         const off1 = session.events.on('client.established', onEstablished);
         const off2 = session.events.on('client.disconnect', onDisconnect);
-        return () => { off1(); off2(); };
+        const off3 = session.events.on('close', onClose);
+        return () => { off1(); off2(); off3(); };
     }, [session]);
 }
