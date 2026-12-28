@@ -1,5 +1,9 @@
 [
   {
+    "port": 6969,
+    "label": "Main game"
+  },
+  {
     "port": 8000,
     "label": "Testport"
   },
