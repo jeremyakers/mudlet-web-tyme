@@ -124,7 +124,8 @@ describe('redial while the web server is down', () => {
         document.body.appendChild(host);
         root = createRoot(host);
         const Probe = () => {
-            useAutoReconnect({ session, enabled: true, redial: () => { redials += 1; session.connect(URL_); } });
+            const mud = tymeBrandFromSearch('?port=6969')!.mud!;
+            useAutoReconnect({ session, enabled: mud.autoReconnect!, normalCloseEndsSession: mud.normalCloseEndsSession, redial: () => { redials += 1; session.connect(URL_); } });
             return null;
         };
         act(() => { root.render(createElement(Probe)); });
@@ -155,6 +156,30 @@ describe('redial while the web server is down', () => {
         }
         expect(redials).toBe(26);
         expect(MockWebSocket.instances).toHaveLength(27);
+    });
+
+    const playThenClose = async (code: number, wasClean: boolean) => {
+        act(() => { session.connect(URL_); });
+        await act(async () => {
+            last().onopen?.({});
+            last().onmessage?.({ data: JSON.stringify({ type: 'game.connected' }) });
+        });
+        vi.advanceTimersByTime(60_000);
+        await act(async () => { last().onclose?.({ code, reason: '', wasClean }); });
+        await act(async () => { vi.advanceTimersByTime(120_000); });
+    };
+
+    it('stays logged out after quit: the game closes the session itself', async () => {
+        await playThenClose(1000, true);
+        expect(redials).toBe(0);
+        // Connect still works, and a later drop is recovered from.
+        await playThenClose(1006, false);
+        expect(redials).toBe(1);
+    });
+
+    it('comes back after a game reboot, which closes as going away', async () => {
+        await playThenClose(1001, true);
+        expect(redials).toBe(1);
     });
 
     it('never redials a Disconnect the player asked for', async () => {

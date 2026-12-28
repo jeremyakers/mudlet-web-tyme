@@ -159,6 +159,8 @@ export function tymeBrandFromSearch(
             // Redial after a dropped connection (e.g. the web server restarting).
             // Not for a creation link: a redial would try to create the character again.
             ...(creation ? {} : { autoReconnect: true }),
+            // The game answers these routes itself: 1000 is a quit, 1001 a reboot.
+            normalCloseEndsSession: true,
         },
         profileMode: 'single',
         packages: stock => stock.filter(p => p.name === 'generic_mapper'),

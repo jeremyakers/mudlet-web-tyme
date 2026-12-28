@@ -27,6 +27,7 @@ describe('Tyme client port selection', () => {
             host: 'tymemud.com',
             port: 8000,
             autoReconnect: true,
+            normalCloseEndsSession: true,
         });
         expect(brand?.proxyUrl).toBe('wss://tymemud.com/play/ws/8000');
         expect(brand?.documentTitle).toBe('MiT: Testport');
