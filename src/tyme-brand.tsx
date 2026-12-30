@@ -27,12 +27,12 @@ export function writeTymeSiteTheme(theme: Theme, target: Document = document): v
     target.cookie = `olc_theme=${selected};path=/;max-age=31536000;samesite=lax`;
 }
 
-/** Output fills the browser window: on the Tyme page a profile that never
- *  chose a wrap width wraps at the window edge (0) instead of desktop's fixed
- *  100 columns. Only the fallback changes; nothing is written into profiles,
- *  so a chosen width is kept and none is exported to desktop Mudlet. */
-export function applyTymeFullWidth(): void {
-    PROFILE_DEFAULTS.outputWrapAt = 0;
+/** What the Tyme page uses where a profile never chose for itself. Only the
+ *  fallbacks change; nothing is written into profiles, so a player's own choice
+ *  is kept and none of this is exported to desktop Mudlet. */
+export function applyTymeDefaults(): void {
+    PROFILE_DEFAULTS.outputWrapAt = 0;      // wrap at the window edge, not at desktop's 100 columns
+    PROFILE_DEFAULTS.autoClearInput = true; // empty the command line after sending
 }
 
 export function TymeLanding({ openProfile, ensureBrandProfile, openSettings }: LandingProps) {

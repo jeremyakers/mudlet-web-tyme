@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-    applyTymeFullWidth, applyTymeSiteTheme, TymeAccountError, TymeLanding, tymeBrandForPage, tymeBrandFromSearch, tymeCharacterFromSearch,
+    applyTymeDefaults, applyTymeSiteTheme, TymeAccountError, TymeLanding, tymeBrandForPage, tymeBrandFromSearch, tymeCharacterFromSearch,
     tymeCreationFromSearch, writeTymeSiteTheme,
 } from '../src/tyme-brand';
 import enabledPorts from '../src/tyme-enabled-ports.json';
@@ -194,25 +194,36 @@ describe('Tyme website theme cookie', () => {
     const originalClient = useAppStore.getState().client;
     const originalProfiles = useAppStore.getState().connectionProfile;
     const originalWrapDefault = PROFILE_DEFAULTS.outputWrapAt;
+    const originalClearDefault = PROFILE_DEFAULTS.autoClearInput;
 
     afterEach(() => {
         useAppStore.setState({ client: originalClient, connectionProfile: originalProfiles });
         PROFILE_DEFAULTS.outputWrapAt = originalWrapDefault;
+        PROFILE_DEFAULTS.autoClearInput = originalClearDefault;
         setBrand();
     });
 
     it('uses the full window width for a profile that never chose a wrap width', () => {
         // Covers profiles from before this change, whose settings may only load
         // from the profile file when it opens, or may not exist at all.
-        applyTymeFullWidth();
+        applyTymeDefaults();
 
         expect(selectProfileField(useAppStore.getState(), 'never-set', 'outputWrapAt')).toBe(0);
+    });
+
+    it('empties the command line after sending, unless the player chose to keep it', () => {
+        useAppStore.setState({ connectionProfile: { ...originalProfiles, chosen: { autoClearInput: false } } });
+
+        applyTymeDefaults();
+
+        expect(selectProfileField(useAppStore.getState(), 'never-set', 'autoClearInput')).toBe(true);
+        expect(selectProfileField(useAppStore.getState(), 'chosen', 'autoClearInput')).toBe(false);
     });
 
     it('keeps a wrap width the player chose', () => {
         useAppStore.setState({ connectionProfile: { ...originalProfiles, chosen: { outputWrapAt: 80 } } });
 
-        applyTymeFullWidth();
+        applyTymeDefaults();
 
         expect(selectProfileField(useAppStore.getState(), 'chosen', 'outputWrapAt')).toBe(80);
     });
@@ -226,7 +237,7 @@ describe('Tyme website theme cookie', () => {
         });
         const before = useAppStore.getState().connectionProfile;
         try {
-            applyTymeFullWidth();
+            applyTymeDefaults();
             expect(useAppStore.getState().connectionProfile).toBe(before);
         } finally {
             useAppStore.setState({ connections });
